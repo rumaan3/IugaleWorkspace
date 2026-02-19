@@ -1,0 +1,52 @@
+version: '3.8'
+
+services:
+  # LiDAR - Primary Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: iugale-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: iugale_workflow
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - iugale-network
+
+  # Flash - Caching & Queue
+  redis:
+    image: redis:7-alpine
+    container_name: iugale-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - iugale-network
+
+  # Mock S3 for Local Development
+  localstack:
+    image: localstack/localstack
+    container_name: iugale-localstack
+    ports:
+      - "4566:4566"            # Edge port
+    environment:
+      - SERVICES=s3
+      - DEBUG=1
+      - DATA_DIR=/tmp/localstack/data
+    volumes:
+      - "./.localstack:/var/lib/localstack"
+      - "/var/run/docker.sock:/var/run/docker.sock"
+    networks:
+      - iugale-network
+
+networks:
+  iugale-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:

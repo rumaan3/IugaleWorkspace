@@ -1,0 +1,484 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// -------------------------------------------
+// 1. CORE AUTH & MULTI-TENANCY
+// -------------------------------------------
+
+enum Role {
+  SUPER_ADMIN
+  OWNER
+  ADMIN
+  MANAGER
+  EMPLOYEE
+  HR
+  FINANCE
+  CLIENT
+}
+
+enum UserStatus {
+  ACTIVE
+  INVITED
+  INACTIVE
+  SUSPENDED
+}
+
+model User {
+  id            String    @id @default(uuid())
+  email         String    @unique
+  passwordHash  String
+  name          String?
+  avatarUrl     String?
+  
+  // Security
+  mfaEnabled    Boolean   @default(false)
+  mfaSecret     String?   
+  refreshToken  String?   
+  
+  // Timestamps
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime? 
+
+  // Hierarchy
+  managerId       String?
+  manager         User?          @relation("UserHierarchy", fields: [managerId], references: [id])
+  subordinates    User[]         @relation("UserHierarchy")
+
+  // Relations
+  tenantUsers     TenantUser[]
+  notifications   Notification[]
+  timeEntries     TimeEntry[]
+  tasksAssigned   Task[]         @relation("AssignedTo")
+  employeeProfile EmployeeProfile?
+  auditLogs       AuditLog[]
+  organizedEvents Event[]        @relation("EventOrganizer")
+  notices         Notice[]
+  groupMemberships GroupMember[]
+
+}
+
+model Tenant {
+  id               String   @id @default(uuid())
+  name             String
+  slug             String   @unique
+  subscriptionTier String   @default("FREE") 
+  settings         Json?    // { "theme": "dark", "billingEmail": "..." }
+  
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  
+  // Relations
+  users           TenantUser[]
+  projects        Project[]
+  clients         ClientProfile[]
+  auditLogs       AuditLog[]
+  events          Event[]
+  tasks           Task[]
+  groups          Group[]
+  notices         Notice[]
+  estimates       Estimate[]
+  invoices        Invoice[]
+  payslips        Payslip[]
+}
+
+model TenantUser {
+  id        String     @id @default(uuid())
+  tenantId  String
+  userId    String
+  role      Role       @default(EMPLOYEE)
+  status    UserStatus @default(INVITED)
+  
+  joinedAt  DateTime   @default(now())
+  
+  tenant    Tenant     @relation(fields: [tenantId], references: [id])
+  user      User       @relation(fields: [userId], references: [id])
+
+  @@unique([tenantId, userId])
+}
+
+// -------------------------------------------
+// 2. HRMS & EMPLOYEE MANAGEMENT
+// -------------------------------------------
+
+model EmployeeProfile {
+  id          String   @id @default(uuid())
+  userId      String   @unique
+  
+  designation String?
+  department  String?
+  skills      String[] // ["React", "NodeJS"]
+  
+  // Leave Logic
+  clBalance   Float    @default(6.0)
+  elBalance   Float    @default(0.0)
+  
+  user        User     @relation(fields: [userId], references: [id])
+  leaveRequests LeaveRequest[]
+  payslips      Payslip[]
+}
+
+enum LeaveType {
+  CASUAL
+  EARNED
+  SICK
+  UNPAID
+}
+
+enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model LeaveRequest {
+  id          String      @id @default(uuid())
+  employeeId  String
+  type        LeaveType
+  fromDate    DateTime
+  toDate      DateTime
+  daysCount   Float
+  reason      String
+  status      LeaveStatus @default(PENDING)
+  
+  approvedById String?    
+  rejectedReason String?
+
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  
+  employee    EmployeeProfile @relation(fields: [employeeId], references: [id])
+}
+
+// -------------------------------------------
+// 3. CLIENT MANAGEMENT
+// -------------------------------------------
+
+model ClientProfile {
+  id          String   @id @default(uuid())
+  tenantId    String
+  
+  companyName String
+  industry    String?
+  website     String?
+  
+  primaryContactName  String
+  primaryContactEmail String
+  
+  notes       String?  // Internal notes
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  tenant      Tenant   @relation(fields: [tenantId], references: [id])
+  projects    Project[]
+  estimates   Estimate[]
+  invoices    Invoice[]
+}
+
+// -------------------------------------------
+// 4. PROJECT MANAGEMENT
+// -------------------------------------------
+
+enum ProjectStatus {
+  ACTIVE
+  ON_HOLD
+  COMPLETED
+  ARCHIVED
+}
+
+model Project {
+  id          String        @id @default(uuid())
+  tenantId    String
+  clientId    String?
+  name        String
+  description String?
+  status      ProjectStatus @default(ACTIVE)
+  category    String?       // "Web Dev", "Marketing"
+  
+  startDate   DateTime?
+  dueDate     DateTime?
+  budgetAmount Float?
+  
+  brandKit    Json?         // { colors: [], fonts: [], logos: [] }
+  
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  
+  tenant      Tenant        @relation(fields: [tenantId], references: [id])
+  client      ClientProfile? @relation(fields: [clientId], references: [id])
+  
+  tasks       Task[]
+  credentials Credential[]
+  activityLogs ActivityLog[]
+}
+
+model Credential {
+  id           String @id @default(uuid())
+  projectId    String
+  serviceName  String
+  username     String
+  encryptedPwd String 
+  iv           String 
+  
+  createdAt    DateTime @default(now())
+  
+  project      Project @relation(fields: [projectId], references: [id])
+}
+
+// -------------------------------------------
+// 5. TASK MANAGEMENT
+// -------------------------------------------
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  REVIEW
+  DONE
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+model Task {
+  id          String     @id @default(uuid())
+  tenantId    String
+  projectId   String
+  assigneeId  String?    // Nullable = Unassigned Queue
+  
+  title       String
+  description String?    // Rich Text
+  status      TaskStatus @default(TODO)
+  priority    Priority   @default(MEDIUM)
+  
+  dueDate     DateTime?
+  
+  // AI
+  aiGeneratedTitle       String?
+  aiGeneratedDescription String?
+  aiConfidence           Float?
+  
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  
+  tenant      Tenant     @relation(fields: [tenantId], references: [id])
+  project     Project    @relation(fields: [projectId], references: [id])
+  assignee    User?      @relation("AssignedTo", fields: [assigneeId], references: [id])
+  
+  timeEntries TimeEntry[]
+}
+
+// -------------------------------------------
+// 6. TIME TRACKING
+// -------------------------------------------
+
+model TimeEntry {
+  id          String    @id @default(uuid())
+  taskId      String?   
+  userId      String
+  
+  startTime   DateTime
+  endTime     DateTime? 
+  duration    Int?      // Seconds
+  
+  description String?
+  isBillable  Boolean   @default(true)
+  
+  task        Task?     @relation(fields: [taskId], references: [id])
+  user        User      @relation(fields: [userId], references: [id])
+}
+
+// -------------------------------------------
+// 7. AUDIT & LOGGING
+// -------------------------------------------
+
+model ActivityLog {
+  id          String   @id @default(uuid())
+  projectId   String
+  actorId     String
+  action      String   // "CREATED_TASK", "UPDATED_STATUS"
+  metadata    Json?
+  
+  createdAt   DateTime @default(now())
+  
+  project     Project  @relation(fields: [projectId], references: [id])
+}
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  tenantId    String?
+  actorId     String?
+  action      String   // "LOGIN", "DELETE_USER"
+  entityType  String   // "User", "Project"
+  entityId    String
+  metadata    Json?
+  ipAddress   String?
+  userAgent   String?
+  
+  createdAt   DateTime @default(now())
+  
+  tenant      Tenant?  @relation(fields: [tenantId], references: [id])
+  actor       User?    @relation(fields: [actorId], references: [id])
+}
+
+// -------------------------------------------
+// 8. NOTIFICATIONS
+// -------------------------------------------
+
+enum NotificationType {
+  MENTION
+  ASSIGNED
+  DUE_SOON
+  SYSTEM
+}
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  type      NotificationType
+  title     String
+  message   String
+  hasRead   Boolean          @default(false)
+  link      String?
+  
+  createdAt DateTime         @default(now())
+  
+  user      User             @relation(fields: [userId], references: [id])
+}
+
+// -------------------------------------------
+// 9. CALENDAR & EVENTS
+// -------------------------------------------
+
+model Event {
+  id          String   @id @default(uuid())
+  tenantId    String
+  title       String
+  description String?
+  startTime   DateTime
+  endTime     DateTime
+  allDay      Boolean  @default(false)
+  location    String?
+  
+  organizerId String
+  organizer   User     @relation("EventOrganizer", fields: [organizerId], references: [id])
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  tenant      Tenant   @relation(fields: [tenantId], references: [id])
+}
+
+// -------------------------------------------
+// 10. FINANCIALS
+// -------------------------------------------
+
+model Estimate {
+  id          String   @id @default(uuid())
+  tenantId    String
+  clientId    String?
+  issueDate   DateTime
+  expiryDate  DateTime?
+  items       Json  // [{ description, quantity, price }]
+  totalAmount Float
+  status      String // DRAFT, SENT, ACCEPTED, REJECTED
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  tenant      Tenant @relation(fields: [tenantId], references: [id])
+  client      ClientProfile? @relation(fields: [clientId], references: [id])
+}
+
+model Invoice {
+  id          String   @id @default(uuid())
+  tenantId    String
+  clientId    String?
+  issueDate   DateTime
+  dueDate     DateTime
+  items       Json
+  totalAmount Float
+  status      String // DRAFT, SENT, PAID, OVERDUE
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  tenant      Tenant @relation(fields: [tenantId], references: [id])
+  client      ClientProfile? @relation(fields: [clientId], references: [id])
+}
+
+model Payslip {
+  id          String   @id @default(uuid())
+  tenantId    String
+  employeeId  String
+  month       String // "2023-10"
+  basicSalary Float
+  allowances  Float
+  deductions  Float
+  netSalary   Float
+  status      String // DRAFT, PUBLISHED
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  tenant      Tenant @relation(fields: [tenantId], references: [id])
+  employee    EmployeeProfile @relation(fields: [employeeId], references: [id])
+}
+
+// -------------------------------------------
+// 11. NOTICE BOARD
+// -------------------------------------------
+
+model Notice {
+  id          String   @id @default(uuid())
+  tenantId    String
+  title       String
+  content     String
+  type        String // ANNOUNCEMENT, POLICY, EVENT
+  authorId    String
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  tenant      Tenant @relation(fields: [tenantId], references: [id])
+  author      User @relation(fields: [authorId], references: [id])
+}
+
+// -------------------------------------------
+// 12. GROUPS
+// -------------------------------------------
+
+model Group {
+  id          String   @id @default(uuid())
+  tenantId    String
+  name        String
+  description String?
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  members     GroupMember[]
+  tenant      Tenant @relation(fields: [tenantId], references: [id])
+}
+
+model GroupMember {
+  id        String @id @default(uuid())
+  groupId   String
+  userId    String
+  
+  group     Group @relation(fields: [groupId], references: [id])
+  user      User @relation(fields: [userId], references: [id])
+}
